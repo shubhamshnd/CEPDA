@@ -177,7 +177,9 @@
     }).join('') || '<li>No berths in the latest feed yet.</li>';
     $('list').querySelectorAll('li[data-id]').forEach(li => li.onclick = () => { sel = li.dataset.id; render(); });
     const left = rows.filter(r => !boxes.has(r.id)).length;
-    $('hint').textContent = !IMAGE ? '' : left ? `${left} berth${left > 1 ? 's' : ''} to place.` : 'All berths placed.';
+    const cur = rows.find(r => r.id === sel);
+    $('hint').textContent = !IMAGE ? '' : cur && !boxes.has(sel) ? `Click or drag on the photo to place ${cur.name}.`
+      : left ? `${left} berth${left > 1 ? 's' : ''} to place.` : 'All berths placed.';
   }
 
   function renderFields() {
@@ -308,7 +310,10 @@
       render();
     });
     const end = () => {
-      if (drag?.m === 'new' && (drag.b.w < 8 || drag.b.h < 8)) boxes.delete(drag.b.berth_id);   // a click, not a drag
+      if (drag?.m === 'new' && (drag.b.w < 8 || drag.b.h < 8)) {   // a click, not a drag: drop a default box there
+        const s = k();
+        Object.assign(drag.b, { cx: Math.round(drag.x0), cy: Math.round(drag.y0), w: Math.round(30 * s), h: Math.round(160 * s) });
+      }
       if (drag) touch();
       drag = null;
     };
