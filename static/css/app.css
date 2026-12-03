@@ -603,6 +603,10 @@ body.panel-open .support { right: calc(var(--panel-w) + 24px); }
 .delay-bars .top { display: flex; justify-content: space-between; gap: 12px; }
 .delay-bars .track { height: 5px; background: var(--surface-2); border-radius: 3px; margin-top: 4px; overflow: hidden; }
 .delay-bars .track i { display: block; height: 100%; background: var(--short); opacity: .85; }
+.ageing .track i { background: var(--text-3); }
+.ageing .old .track i { background: var(--amber); }
+.sub-h { font-size: 12.5px; font-weight: 500; color: var(--text-3); text-transform: uppercase; letter-spacing: .04em; margin: 14px 0 6px; }
+.top-cust { margin-top: 12px; gap: 6px; }
 
 
 .duo { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }

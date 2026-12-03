@@ -118,7 +118,7 @@ window.PortPanel = (function () {
     if (!target) {
       return `<section class="sec"><h3>${title} <small>${sub}</small></h3>
         <div><span class="fig fig-l">${mt(total)}</span><span class="unit">MT</span></div>
-        <p class="note muted">Target not available.</p></section>`;
+        <p class="note muted">Target not available.</p>${footer || ''}</section>`;
     }
     const p = pct(total, target);
     const behind = total < target * elapsedShare;
@@ -187,11 +187,20 @@ window.PortPanel = (function () {
       .replace('</section>', `<p class="note">All-time discharged at this port: <strong>${mt(t.cumulative)} MT</strong>.</p></section>`);
   }
 
+  // Tabs for today / month / FY; a period the data has nothing for gets no tab.
+  function periodTabs(has, label) {
+    const ks = ['today', 'month', 'fy'].filter(has);
+    const cur = ks.includes(mixPeriod) ? mixPeriod : ks.includes('month') ? 'month' : ks[0];
+    const names = { today: 'Today', month: 'Month', fy: 'FY' };
+    return [cur, `<span class="tabs" role="group" aria-label="${label}">${ks.map(k =>
+      `<button type="button" data-mix="${k}" aria-pressed="${cur === k}">${names[k]}</button>`).join('')}</span>`];
+  }
+
   function secMix(t) {
-    const src = { today: t.today.by_type, month: t.month.by_type, fy: t.fy.by_type }[mixPeriod] || {};
+    const [cur, tabs] = periodTabs(k => t[k] && Object.keys(t[k].by_type || {}).length, 'Cargo mix period');
+    const src = (cur && t[cur].by_type) || {};
     const entries = Object.entries(src);
     const total = entries.reduce((a, [, v]) => a + v, 0);
-    const tab = (k, label) => `<button type="button" data-mix="${k}" aria-pressed="${mixPeriod === k}">${label}</button>`;
     const body = entries.length ? `
       <div class="stack" aria-hidden="true">${entries.map(([k, v]) =>
         `<i style="flex:${v};background:${CARGO_COLORS[k] || CARGO_COLORS.OTHERS}"></i>`).join('')}</div>
@@ -201,7 +210,7 @@ window.PortPanel = (function () {
         <span class="v">${mt(v)}</span><span class="p">${Math.round((v / total) * 100)}%</span></li>`).join('')}</ul>`
       : `<p class="empty-note">Nothing discharged in this period yet.</p>`;
     return `<section class="sec" id="sec-mix">
-      <h3>Cargo mix <span class="tabs">${tab('today', 'Today')}${tab('month', 'Month')}${tab('fy', 'FY')}</span></h3>
+      <h3>Cargo mix ${tabs}</h3>
       ${body}</section>`;
   }
 
@@ -473,11 +482,12 @@ window.PortPanel = (function () {
     }
     return `<section class="sec">
       <h3>Waiting and expected <small>${w.anchored} at anchorage, ${w.count - w.anchored} expected</small></h3>
+      ${w.qty ? `<p class="note">${mt(w.qty)} MT waiting${w.max_hours ? `, longest wait ${w.max_hours >= 48 ? Math.round(w.max_hours / 24) + ' days' : Math.round(w.max_hours) + ' h'}` : ''}.</p>` : ''}
       <ul class="rows">${w.vessels.map(v => {
         const at = parseLocal(v.anchored), eta = parseLocal(v.eta);
         return `<li><span>${esc(v.name)}<span class="tag">${v.state === 'At Anchorage' ? 'Anchorage' : 'Expected'}</span></span>
           <span class="r">${v.qty ? mt(v.qty) + ' MT' : ''}</span>
-          <span class="sub">${esc(v.cargo)}</span>
+          <span class="sub">${esc([v.cargo, v.berth && 'for ' + v.berth].filter(Boolean).join(', '))}</span>
           <span class="sub r">${at ? 'Anchored ' + ago(at) : eta ? 'ETA ' + hm(eta) + dayTag(eta, new Date()) : esc(v.agent)}</span></li>`;
       }).join('')}</ul>
       ${w.count > w.vessels.length ? `<p class="note muted">And ${w.count - w.vessels.length} more.</p>` : ''}
@@ -500,22 +510,81 @@ window.PortPanel = (function () {
   }
 
   // ── seaports on a JSON feed (summary_feed.py) ──────────
+  // "Import X MT, export Y MT. Z vessels sailed." for any feed period.
+  function ioLine(p) {
+    const split = [p.import != null ? `Import <strong>${mt(p.import)} MT</strong>` : '',
+                   p.export != null ? `export <strong>${mt(p.export)} MT</strong>` : ''].filter(Boolean).join(', ');
+    const sailed = p.sailed != null ? ` <strong>${mt(p.sailed)}</strong> vessel${p.sailed === 1 ? '' : 's'} sailed.` : '';
+    return split || sailed ? `<p class="note">${split ? split + '.' : ''}${sailed}</p>` : '';
+  }
+
+  // A period's footer: the split, then the pace (or the daily rate when there's no target).
+  function feedFooter(p) {
+    const rate = !p.target && p.avg_per_day != null
+      ? `<div class="pace-row"><div class="pace-k"><span class="fig">${mt(p.avg_per_day)}</span><span>MT/day so far</span></div></div>` : '';
+    return ioLine(p) + (p.target ? paceRow(p) : rate);
+  }
+
+  // Bar of shares with a legend, e.g. EXIM vs coastal.
+  function shareBar(parts, colors, names) {
+    const e = Object.entries(parts || {}).filter(([, v]) => v > 0);
+    const tot = e.reduce((a, [, v]) => a + v, 0);
+    if (!tot) return '';
+    return `<div class="stack" aria-hidden="true">${e.map(([k, v]) => `<i style="flex:${v};background:${colors[k] || '#5A6C7A'}"></i>`).join('')}</div>
+      <ul class="mix">${e.map(([k, v]) => `<li><span class="sw" style="background:${colors[k] || '#5A6C7A'}"></span>
+        <span>${esc(names[k] || k)}</span><span class="v">${mt(v)}</span><span class="p">${Math.round((v / tot) * 100)}%</span></li>`).join('')}</ul>`;
+  }
+
+  const TRADE = [{ EXIM: '#36C3FF', COASTAL: '#7FA88A' }, { EXIM: 'EXIM', COASTAL: 'Coastal' }];
+  const GROUP = [{ GROUP: '#E3B04B', NON_GROUP: '#5A6C7A' }, { GROUP: 'JSW group', NON_GROUP: 'Other customers' }];
+
+  function secTrade(t) {
+    const has = k => t[k] && (t[k].trade || t[k].group || (t[k].customers || []).length || t[k].dispatch);
+    const [cur, tabs] = periodTabs(has, 'Trade and customers period');
+    if (!cur) return '';
+    const p = t[cur], disp = p.dispatch;
+    const modes = disp && Object.entries(disp.by_mode).map(([k, v]) => `${esc(k.toLowerCase())} ${mt(v)}`).join(', ');
+    return `<section class="sec" id="sec-trade">
+      <h3>Trade and customers ${tabs}</h3>
+      ${p.trade ? `<h4 class="sub-h">EXIM and coastal</h4>${shareBar(p.trade, ...TRADE)}` : ''}
+      ${p.group ? `<h4 class="sub-h">Customers</h4>${shareBar(p.group, ...GROUP)}` : ''}
+      ${(p.customers || []).length ? `<ul class="rows top-cust">${p.customers.map(c => `<li><span>${esc(c.name)}${c.group === 'GROUP' ? '<span class="tag">Group</span>' : ''}</span>
+        <span class="r">${mt(c.total)} MT</span></li>`).join('')}</ul>` : ''}
+      ${disp && disp.total != null ? `<p class="note">Dispatched landside: <strong>${mt(disp.total)} MT</strong>${modes ? ` (${modes})` : ''}.</p>` : ''}
+    </section>`;
+  }
+
+  function secYard(y) {
+    const max = Math.max(1, ...y.ageing.map(a => a.qty));
+    const asAt = parseLocal(y.as_at);
+    return `<section class="sec">
+      <h3>Yard stock <small>${asAt ? `as at ${hm(asAt)}${dayTag(asAt, new Date())}` : ''}${y.lines ? `, ${mt(y.lines)} lines` : ''}</small></h3>
+      <div><span class="fig fig-l">${mt(y.total)}</span><span class="unit">MT</span></div>
+      ${shareBar(y.by_type, CARGO_COLORS, {})}
+      ${y.group ? `<h4 class="sub-h">Whose cargo</h4>${shareBar(y.group, ...GROUP)}` : ''}
+      ${y.ageing.length ? `<h4 class="sub-h">How long it has sat</h4><ul class="delay-bars ageing">${y.ageing.map(a => `<li class="${a.label.startsWith('Over') ? 'old' : ''}">
+        <div class="top"><span>${esc(a.label)}</span><span>${mt(a.qty)} MT</span></div>
+        <div class="track"><i style="width:${(a.qty / max) * 100}%"></i></div></li>`).join('')}</ul>` : ''}
+    </section>`;
+  }
+
   function secFeedThroughput(t, d) {
-    const split = [t.today.import != null ? `Import <strong>${mt(t.today.import)} MT</strong>` : '',
-                   t.today.export != null ? `export <strong>${mt(t.today.export)} MT</strong>` : ''].filter(Boolean).join(', ');
+    const sailed = t.today.sailed_list || [];
     let line = t.yesterday.total != null ? `Yesterday: <strong>${mt(t.yesterday.total)} MT</strong>.` : '';
     const need = t.month.needed_per_day;
     if (need != null) line += need > 0 ? ` Needed per day to make the month target: <strong>${mt(need)} MT</strong>.` : ' The month target is already met.';
     const today = `<section class="sec">
       <h3>Handled today <small>${d.op_day_start ? `op-day from ${esc(d.op_day_start)}` : 'this op-day'}</small></h3>
       <div><span class="fig fig-xl">${mt(t.today.total)}</span><span class="unit">MT</span></div>
-      ${split || t.today.sailed != null ? `<p class="note">${split ? split + '.' : ''}${t.today.sailed != null ? ` Vessels sailed: <strong>${t.today.sailed}</strong>.` : ''}</p>` : ''}
+      ${ioLine(t.today)}
+      ${sailed.length ? `<p class="note muted">Sailed: ${sailed.map(v => { const a = parseLocal(v.atd); return `${esc(v.name)}${a ? ' ' + hm(a) : ''}`; }).join(', ')}</p>` : ''}
       ${line ? `<p class="note">${line}</p>` : ''}
     </section>`;
-    return today + progressBlock('This month', esc(t.month.label), t.month.total, t.month.target, t.month.share, paceRow(t.month))
-      + secPrevMonth(t.prev_month)
-      + progressBlock('Financial year', esc(t.fy.label), t.fy.total, t.fy.target, t.fy.share, paceRow(t.fy))
-      + secMix(t);
+    const prev = t.prev_month ? secPrevMonth(t.prev_month).replace(/<\/section>\s*$/, ioLine(t.prev_month) + '</section>') : '';
+    return today + progressBlock('This month', esc(t.month.label), t.month.total, t.month.target, t.month.share, feedFooter(t.month))
+      + prev
+      + progressBlock('Financial year', esc(t.fy.label), t.fy.total, t.fy.target, t.fy.share, feedFooter(t.fy))
+      + secMix(t) + secTrade(t);
   }
 
   function secFeedBerths(a, d) {
@@ -579,8 +648,10 @@ window.PortPanel = (function () {
   }
 
   function secDelays(dl) {
+    const month = (dl.month || []).length ? `<h4 class="sub-h">This month</h4><ul class="rows">${dl.month.map(m => `<li><span>${esc(m.label)}</span>
+        <span class="r">${mins(m.minutes)}</span>${m.count ? `<span class="sub">${m.count === 1 ? 'once' : m.count + ' times'}</span>` : ''}</li>`).join('')}</ul>` : '';
     if (!dl.top.length) {
-      return `<section class="sec"><h3>Delays today</h3><p class="empty-note">No delays logged this op-day.</p></section>`;
+      return `<section class="sec"><h3>Delays today</h3><p class="empty-note">No delays logged this op-day.</p>${month}</section>`;
     }
     const max = dl.top[0].minutes;
     return `<section class="sec">
@@ -589,6 +660,7 @@ window.PortPanel = (function () {
         <div class="top"><span>${esc(d.label)}</span><span>${mins(d.minutes)}</span></div>
         <div class="track"><i style="width:${(d.minutes / max) * 100}%"></i></div></li>`).join('')}</ul>
       ${dl.count > dl.top.length ? `<p class="note muted">Top ${dl.top.length} of ${dl.count} delay types.</p>` : ''}
+      ${month}
     </section>`;
   }
 
@@ -656,6 +728,7 @@ window.PortPanel = (function () {
       if (d.throughput) parts.push(secFeedThroughput(d.throughput, d));
       if (d.at_port) parts.push(secFeedBerths(d.at_port, d));
       if (d.waiting) parts.push(secWaiting(d.waiting, 'vessels'));
+      if (d.yard) parts.push(secYard(d.yard));
     } else if (d.profile === 'liquid') {   // JNPA: tankers, parcels, pipelines
       if (d.liquid) parts.push(secLiquid(d.liquid));
       if (d.jetty) parts.push(secJetty(d.jetty, d, d.liquid ? d.liquid.balance_on_board : null));
@@ -686,7 +759,10 @@ window.PortPanel = (function () {
     const b = e.target.closest('[data-mix]');
     if (!b || !data) return;
     mixPeriod = b.dataset.mix;
-    document.getElementById('sec-mix').outerHTML = secMix(data.liquid || data.throughput);
+    const t = data.liquid || data.throughput;
+    document.getElementById('sec-mix').outerHTML = secMix(t);
+    const tr = document.getElementById('sec-trade');
+    if (tr) tr.outerHTML = secTrade(t);
   });
 
   async function load() {

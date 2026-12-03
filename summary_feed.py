@@ -47,6 +47,26 @@ def _by_type(period):
     return {k: round(v, 2) for k, v in sorted(out.items(), key=lambda kv: -kv[1])}
 
 
+def _split(d, keys):
+    """{"EXIM": {"total_mt": ..}, ...} -> {"EXIM": MT, ...}, largest first; None if empty."""
+    out = {k: _num(_d(d.get(k)).get("total_mt")) or 0 for k in keys if k in d}
+    return out or None
+
+
+def _extra(p):
+    """Per-period detail beyond the totals: import/export, trade, group, top customers, landside."""
+    land = _d(p.get("landside"))
+    return {
+        "import": _num(p.get("import_mt")), "export": _num(p.get("export_mt")), "sailed": p.get("vessels_sailed"),
+        "trade": _split(_d(p.get("by_trade")), ("EXIM", "COASTAL")),
+        "group": _split(_d(p.get("by_group")), ("GROUP", "NON_GROUP")),
+        "customers": sorted(({"name": c.get("customer") or "?", "group": c.get("group"), "total": _num(c.get("total_mt")) or 0}
+                             for c in map(_d, _l(p.get("by_customer")))), key=lambda c: -c["total"])[:5],
+        "dispatch": {"total": _num(land.get("dispatch_mt")),
+                     "by_mode": {k.title(): _num(v) for k, v in _d(land.get("dispatch_by_mode")).items() if _num(v)}} if land else None,
+    }
+
+
 def op_date(feed):
     """The port's operational day the feed describes (its clock, its day start)."""
     try:
@@ -102,12 +122,14 @@ def throughput(feed, today, targets=None):
     year = _pace(_num(fy.get("total_mt")), year_target(targets, today), today_total, (today - fy_start).days + 1, fy_days)
     prev_month_end = today.replace(day=1) - timedelta(days=1)
     return {
-        "today": {"total": today_total or 0, "import": _num(td.get("import_mt")), "export": _num(td.get("export_mt")),
-                  "sailed": td.get("vessels_sailed"), "by_type": _by_type(td)},
+        "today": {"total": today_total or 0, **_extra(td), "by_type": _by_type(td),
+                  "sailed_list": [{"name": v.get("name") or "?", "atd": v.get("atd"), "trade": v.get("trade")}
+                                  for v in map(_d, _l(td.get("vessels_sailed_list")))]},
         "yesterday": {"total": _num(yd.get("total_mt"))},
-        "month": {**month, "label": mo.get("label") or today.strftime("%B %Y"), "by_type": _by_type(mo)},
-        "fy": {**year, "label": fy.get("label") or f"FY {fy_start.year}-{str(fy_start.year + 1)[2:]}", "by_type": _by_type(fy)},
-        "prev_month": {"label": pm.get("label") or "", "total": _num(pm.get("total_mt")) or 0, "target": month_target(targets, prev_month_end),
+        "month": {**month, **_extra(mo), "label": mo.get("label") or today.strftime("%B %Y"), "by_type": _by_type(mo)},
+        "fy": {**year, **_extra(fy), "label": fy.get("label") or f"FY {fy_start.year}-{str(fy_start.year + 1)[2:]}", "by_type": _by_type(fy)},
+        "prev_month": {**_extra(pm), "label": pm.get("label") or "", "total": _num(pm.get("total_mt")) or 0,
+                       "target": month_target(targets, prev_month_end),
                        "basis": "final" if pm.get("finalised") else "provisional"} if pm else None,
     }
 
@@ -161,16 +183,21 @@ def waiting(feed, limit=8):
     rows = [_d(v) for v in _l(feed.get("waiting"))]
     if not isinstance(feed.get("waiting"), list):
         return None
+    names = {str(_d(b).get("berth_id")): _d(b).get("berth_name") for b in _l(feed.get("berths"))}
+    hours = [h for h in (_num(v.get("waiting_hours")) for v in rows) if h]
     # At anchorage first, longest waiting first; then expected by ETA.
     rows.sort(key=lambda v: (v.get("state") != "AT_ANCHORAGE", str(v.get("anchored_at") or v.get("eta") or "~")))
     return {
         "count": len(rows),
         "anchored": sum(1 for v in rows if v.get("state") == "AT_ANCHORAGE"),
         "qty": round(sum(_num(v.get("quantity_mt")) or 0 for v in rows), 2),
+        "max_hours": max(hours, default=None),
         "vessels": [{"name": v.get("name") or v.get("vessel_id") or "Vessel",
                      "state": "At Anchorage" if v.get("state") == "AT_ANCHORAGE" else "Expected",
                      "qty": _num(v.get("quantity_mt")), "cargo": v.get("cargo") or "",
-                     "anchored": v.get("anchored_at"), "eta": v.get("eta"), "agent": v.get("agent") or ""}
+                     "anchored": v.get("anchored_at"), "eta": v.get("eta"), "agent": v.get("agent") or "",
+                     "berth": names.get(str(v.get("planned_berth_id"))) or v.get("planned_berth_id") or "",
+                     "anchorage": v.get("anchorage") or "", "trade": v.get("trade") or ""}
                     for v in rows[:limit]],
     }
 
@@ -187,7 +214,23 @@ def delays(feed):
             mins[label] += int(m)
             n[label] += 1
     items = sorted(({"label": k, "minutes": v, "count": n[k]} for k, v in mins.items()), key=lambda i: -i["minutes"])
-    return {"total_minutes": sum(i["minutes"] for i in items), "top": items[:5], "count": len(items)}
+    month = [{"label": d.get("reason") or "Unlabelled", "minutes": int(_num(d.get("minutes")) or 0), "count": d.get("occurrences")}
+             for d in map(_d, _l(feed.get("delays_month_top")))]
+    return {"total_minutes": sum(i["minutes"] for i in items), "top": items[:5], "count": len(items), "month": month[:5]}
+
+
+AGEING = [("0-15", "0–15 days"), ("16-30", "16–30 days"), ("31-60", "31–60 days"), ("61-90", "61–90 days"),
+          (">90", "Over 90 days"), ("under_discharge", "Vessel still discharging")]
+
+
+def yard(feed):
+    y = _d(feed.get("yard_stock"))
+    if _num(y.get("total_mt")) is None:
+        return None
+    age = _d(y.get("dwell_ageing_mt"))
+    return {"total": _num(y.get("total_mt")), "lines": y.get("lines"), "as_at": y.get("as_at"), "by_type": _by_type(y),
+            "group": {k: _num(v) or 0 for k, v in _d(y.get("by_group")).items()} or None,
+            "ageing": [{"label": label, "qty": _num(age.get(k)) or 0} for k, label in AGEING if k in age]}
 
 
 def feed_summary(loc, got, layout=None, targets=None):
@@ -206,6 +249,7 @@ def feed_summary(loc, got, layout=None, targets=None):
         "at_port": at_port(feed, layout),
         "waiting": waiting(feed),
         "delays": delays(feed),
+        "yard": yard(feed),
         "errors": [],
     }
 
@@ -259,6 +303,20 @@ if __name__ == "__main__":
     assert a["berths"][1]["box"] is None
     assert [w["name"] for w in s["waiting"]["vessels"]] == ["W2", "W1"] and s["waiting"]["anchored"] == 1
     assert s["delays"]["top"][0] == {"label": "Rain", "minutes": 55, "count": 2}
+    # Extra detail: trade split, top customers, yard ageing order, month delays, planned berth name.
+    feed["throughput"]["month"].update(import_mt=700, by_trade={"COASTAL": {"total_mt": 400}, "EXIM": {"total_mt": 700}},
+                                       by_customer=[{"customer": "S", "total_mt": 1}, {"customer": "B", "total_mt": 9}])
+    feed["yard_stock"] = {"total_mt": 50, "dwell_ageing_mt": {">90": 5, "0-15": 45}}
+    feed["delays_month_top"] = [{"reason": "Rain", "minutes": 600, "occurrences": 3}]
+    feed["waiting"][1].update(planned_berth_id="B1", waiting_hours=48)
+    x = feed_summary({}, got, layout)
+    xm = x["throughput"]["month"]
+    assert xm["import"] == 700 and xm["trade"] == {"EXIM": 700, "COASTAL": 400} and [c["name"] for c in xm["customers"]] == ["B", "S"], xm
+    assert x["throughput"]["fy"]["trade"] is None and x["throughput"]["fy"]["customers"] == []
+    assert [a["label"] for a in x["yard"]["ageing"]] == ["0–15 days", "Over 90 days"] and x["yard"]["total"] == 50
+    assert x["delays"]["month"] == [{"label": "Rain", "minutes": 600, "count": 3}]
+    assert x["waiting"]["vessels"][0]["berth"] == "Berth 1" and x["waiting"]["max_hours"] == 48
+    assert feed_summary({}, got)["yard"] is not None and feed_summary({}, {"received_at": "x", "feed": {}})["yard"] is None
     assert feed_pulse(feed) == {"ok": True, "today": 100, "working": 1, "inbound": 2}
     # Junk in, nothing out, no exceptions.
     j = feed_summary({}, {"received_at": "x", "feed": {"berths": "nope", "throughput": [1]}})
