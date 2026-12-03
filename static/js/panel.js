@@ -18,6 +18,10 @@ window.PortPanel = (function () {
     'Chemical': '#A98CC9',
     'POL': '#EF8A63',
     'Other liquid': '#6CC4F2',
+    // seaports on a JSON feed (summary_feed.CARGO_LABELS)
+    'Iron ore': '#C97B5A', 'Coal': '#8E9AA6', 'Limestone & dolomite': '#D9D2B8', 'Fertiliser': '#B5D16A',
+    'Steel': '#6CC4F2', 'Cement & clinker': '#7FA88A', 'Other bulk': '#5A6C7A', 'Containers': '#36C3FF',
+    'Liquid': '#E3B04B', 'Agri': '#D9A35B', 'Minerals': '#A98CC9',
   };
   const TYPE_NAMES = {
     'IBRM': 'Iron-bearing raw material', 'CBRM': 'Carbon-bearing raw material',
@@ -114,7 +118,7 @@ window.PortPanel = (function () {
     if (!target) {
       return `<section class="sec"><h3>${title} <small>${sub}</small></h3>
         <div><span class="fig fig-l">${mt(total)}</span><span class="unit">MT</span></div>
-        <p class="note muted">No target has been set for this period.</p></section>`;
+        <p class="note muted">Target not available.</p></section>`;
     }
     const p = pct(total, target);
     const behind = total < target * elapsedShare;
@@ -149,7 +153,7 @@ window.PortPanel = (function () {
     if (!p.target) {
       return `<section class="sec"><h3>Last month <small>${esc(p.label)}</small></h3>
         <div><span class="fig fig-l">${mt(p.total)}</span><span class="unit">MT</span></div>
-        <p class="note muted">No target was set for last month.</p></section>`;
+        <p class="note muted">Target not available.</p></section>`;
     }
     const pc = pct(p.total, p.target), gap = p.total - p.target;
     return `<section class="sec">
@@ -226,6 +230,15 @@ window.PortPanel = (function () {
       what: () => 'tanker',
       note: '',
     },
+    // kind 'ship': seaports on a JSON feed. To scale by LOA when the berth's real
+    // length is set in the /data berth editor (len_px), else 85% of the berth.
+    ship: {
+      status: [['working', 'Working'], ['waiting', 'Idle / waiting'], ['done', 'Completed']],
+      cls: v => v.status === 'WORKING' ? 'working' : v.status === 'COMPLETED' ? 'done' : 'waiting',
+      size: (v, h) => { const len = v.len_px || Math.max(h * 0.85, 20); return [len, Math.max(len * 0.17, 8)]; },
+      what: () => 'vessel',
+      note: '',
+    },
   };
   function berthPlot(berths, src, size, kind = 'bulk') {
     const K = KINDS[kind];
@@ -255,9 +268,14 @@ window.PortPanel = (function () {
       // Berth marker on the jetty side, clear of the boats; its label just past it.
       const mx = cx + (w / 2 + 16) * cos, my = cy + (w / 2 + 16) * sin;
       turned.push(`<g transform="translate(${mx},${my}) rotate(${angle})"><line class="bm" y1="${-h / 2}" y2="${h / 2}"/></g>`);
-      const [bx, by] = turn(mx + 14 * k, my);
+      // Label further out along the berth's own jetty direction (same as +x for angle 0 boxes).
+      const lo = w / 2 + 16 + 14 * k;
+      const [bx, by] = turn(cx + lo * cos, cy + lo * sin);
       const markY = turn(mx, my)[1];     // boats sit on the water side of this; names go further out
-      marks.push(`<text class="bl" x="${bx}" y="${by}" dy=".35em" text-anchor="middle" font-size="${fs * .9}">${esc(String(b.berth).replace(/^BERTH\s*/i, 'B'))}</text>`);
+      const bl = String(b.berth).replace(/^BERTH\s*/i, 'B');
+      marks.push(`<text class="bl" x="${bx}" y="${by}" dy=".35em" text-anchor="middle" font-size="${fs * .9}">${esc(bl)}</text>`);
+      const bh = bl.length * 2.9 * k + 2 * k;                  // vessel names keep clear of berth labels too
+      obstacles.push([bx - bh, by - 6 * k, bx + bh, by + 6 * k]);
       let edge = w / 2;
       b.vessels.slice().sort((p, q) => (p.tier || 0) - (q.tier || 0)).forEach(v => {
         const [len, beam] = K.size(v, h);
@@ -337,8 +355,30 @@ window.PortPanel = (function () {
       ${parcels ? `<ul class="bt-parcels">${parcels}</ul>` : ''}`;
   }
 
+  function shipTip(v, berth) {
+    const st = KINDS.ship.cls(v), pc = v.done_pct || 0;
+    const etc = parseLocal(v.etc);
+    const row = (k, val) => val ? `<dt>${k}</dt><dd>${val}</dd>` : '';
+    const op = { IMPORT: 'Discharging', EXPORT: 'Loading', IMPORT_EXPORT: 'Discharging and loading' }[v.operation] || '';
+    return `<div class="bt-head"><b>${esc(v.name)}</b><span class="bt-type">${esc(cap(v.type) || 'Vessel')}</span></div>
+      <div class="bt-where">${esc(berth)}, ${esc(v.position)}${v.loa ? ` · LOA ${mt(v.loa)} m` : ''}</div>
+      <dl>
+        ${row('Cargo', esc(v.cargo))}
+        ${row('Operation', op)}
+        ${row('Quantity', v.total != null ? `${mt(v.total)} MT` : '')}
+        ${row('Done', v.done ? `${mt(v.done)} MT` : '')}
+        ${row('Balance', v.balance != null ? `${mt(v.balance)} MT` : '')}
+        ${row('Rate', v.rate ? `${mt(v.rate)} MT/h` : '')}
+        ${row('Expected done', etc ? hm(etc) + dayTag(etc, new Date()) : '')}
+        ${row('Agent', esc(v.agent))}
+      </dl>
+      <div class="bt-status ${st}"><i></i>${esc(v.status_text || cap(v.status))}${v.done_pct != null ? `<span>${pc}% done</span>` : ''}</div>
+      ${v.done_pct != null ? `<div class="bt-meter"><i class="${st}" style="width:${Math.min(pc, 100)}%"></i></div>` : ''}`;
+  }
+
   function tipHtml({ v, berth, kind }) {
     if (kind === 'tanker') return tankerTip(v, berth);
+    if (kind === 'ship') return shipTip(v, berth);
     const st = v.status === 'Under Discharge' ? 'working' : v.status === 'Discharge Completed' ? 'done' : 'waiting';
     const pct = v.done_pct != null ? v.done_pct : 0;
     return `<div class="bt-head"><b>${esc(v.name)}</b><span class="bt-type">${v.type === 'MBC' ? 'MBC' : 'Barge'}</span></div>
@@ -367,7 +407,7 @@ window.PortPanel = (function () {
     if (tipFor !== i) {
       tipFor = i;
       tip.innerHTML = tipHtml(plotBoats[i]);
-      tip.classList.toggle('wide', plotBoats[i].kind === 'tanker');
+      tip.classList.toggle('wide', plotBoats[i].kind !== 'bulk');
       el.body.querySelectorAll('.berth-plot .hot').forEach(n => n.classList.remove('hot'));
       el.body.querySelectorAll(`.berth-plot [data-i="${i}"]`).forEach(n => n.classList.add('hot'));
     }
@@ -427,18 +467,18 @@ window.PortPanel = (function () {
     </section>`;
   }
 
-  function secWaiting(w) {
+  function secWaiting(w, noun = 'tankers') {
     if (!w.count) {
-      return `<section class="sec"><h3>Waiting and expected</h3><p class="empty-note">No tankers waiting or expected.</p></section>`;
+      return `<section class="sec"><h3>Waiting and expected</h3><p class="empty-note">No ${noun} waiting or expected.</p></section>`;
     }
     return `<section class="sec">
       <h3>Waiting and expected <small>${w.anchored} at anchorage, ${w.count - w.anchored} expected</small></h3>
       <ul class="rows">${w.vessels.map(v => {
-        const at = parseLocal(v.anchored);
+        const at = parseLocal(v.anchored), eta = parseLocal(v.eta);
         return `<li><span>${esc(v.name)}<span class="tag">${v.state === 'At Anchorage' ? 'Anchorage' : 'Expected'}</span></span>
           <span class="r">${v.qty ? mt(v.qty) + ' MT' : ''}</span>
           <span class="sub">${esc(v.cargo)}</span>
-          <span class="sub r">${at ? 'Anchored ' + ago(at) : esc(v.agent)}</span></li>`;
+          <span class="sub r">${at ? 'Anchored ' + ago(at) : eta ? 'ETA ' + hm(eta) + dayTag(eta, new Date()) : esc(v.agent)}</span></li>`;
       }).join('')}</ul>
       ${w.count > w.vessels.length ? `<p class="note muted">And ${w.count - w.vessels.length} more.</p>` : ''}
     </section>`;
@@ -456,6 +496,40 @@ window.PortPanel = (function () {
         ${p.live ? `<div class="pp-live">${esc(p.live)}</div>` : ''}
         ${p.terminals ? `<div class="pp-term">To ${esc(p.terminals)}</div>` : ''}</li>`).join('')}</ul>
       ${list.length > shown.length ? `<p class="note muted">${list.length - shown.length} inactive pipelines not shown.</p>` : ''}
+    </section>`;
+  }
+
+  // ── seaports on a JSON feed (summary_feed.py) ──────────
+  function secFeedThroughput(t, d) {
+    const split = [t.today.import != null ? `Import <strong>${mt(t.today.import)} MT</strong>` : '',
+                   t.today.export != null ? `export <strong>${mt(t.today.export)} MT</strong>` : ''].filter(Boolean).join(', ');
+    let line = t.yesterday.total != null ? `Yesterday: <strong>${mt(t.yesterday.total)} MT</strong>.` : '';
+    const need = t.month.needed_per_day;
+    if (need != null) line += need > 0 ? ` Needed per day to make the month target: <strong>${mt(need)} MT</strong>.` : ' The month target is already met.';
+    const today = `<section class="sec">
+      <h3>Handled today <small>${d.op_day_start ? `op-day from ${esc(d.op_day_start)}` : 'this op-day'}</small></h3>
+      <div><span class="fig fig-xl">${mt(t.today.total)}</span><span class="unit">MT</span></div>
+      ${split || t.today.sailed != null ? `<p class="note">${split ? split + '.' : ''}${t.today.sailed != null ? ` Vessels sailed: <strong>${t.today.sailed}</strong>.` : ''}</p>` : ''}
+      ${line ? `<p class="note">${line}</p>` : ''}
+    </section>`;
+    return today + progressBlock('This month', esc(t.month.label), t.month.total, t.month.target, t.month.share, paceRow(t.month))
+      + secPrevMonth(t.prev_month)
+      + progressBlock('Financial year', esc(t.fy.label), t.fy.total, t.fy.target, t.fy.share, paceRow(t.fy))
+      + secMix(t);
+  }
+
+  function secFeedBerths(a, d) {
+    const placed = a.berths.filter(b => b.box);
+    const plot = d.berth_image && d.berth_image_size && placed.length ? berthPlot(placed, d.berth_image, d.berth_image_size, 'ship') : '';
+    const listed = a.berths.filter(b => !plot || !b.box);   // berths without a box on the photo
+    return `<section class="sec">
+      <h3>At the berths <small>${a.occupied_berths} of ${a.berths.length} occupied</small></h3>
+      ${a.balance ? `<p class="note">Still to work at the berths: <strong>${mt(a.balance)} MT</strong></p>` : ''}
+      ${plot}
+      ${listed.length ? `<ul class="rows">${listed.map(b => `<li><span>${esc(b.berth)}</span>
+        <span class="r">${b.vessels.length ? b.vessels.map(v => esc(v.name)).join(', ') : '<span class="muted">Free</span>'}</span>
+        ${b.vessels.map(v => `<span class="sub">${esc(v.status_text || cap(v.status))}</span>
+          <span class="sub r">${v.balance != null ? mt(v.balance) + ' MT left' : esc(v.cargo)}</span>`).join('')}</li>`).join('')}</ul>` : ''}
     </section>`;
   }
 
@@ -578,6 +652,10 @@ window.PortPanel = (function () {
     if (d.profile === 'liquid' && d.views_missing) {
       parts.push(`<section class="sec"><p class="empty-note">Live data for this terminal is not in the dashboard
         database yet. It will appear here automatically once its views are mirrored.</p></section>`);
+    } else if (d.profile === 'feed') {     // seaport pushing JSON: ships at berths
+      if (d.throughput) parts.push(secFeedThroughput(d.throughput, d));
+      if (d.at_port) parts.push(secFeedBerths(d.at_port, d));
+      if (d.waiting) parts.push(secWaiting(d.waiting, 'vessels'));
     } else if (d.profile === 'liquid') {   // JNPA: tankers, parcels, pipelines
       if (d.liquid) parts.push(secLiquid(d.liquid));
       if (d.jetty) parts.push(secJetty(d.jetty, d, d.liquid ? d.liquid.balance_on_board : null));

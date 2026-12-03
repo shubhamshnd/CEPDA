@@ -3,6 +3,7 @@
 Run: python tools/test_feed.py   (no database needed; DB locations show as unreachable)
 """
 import base64
+import json
 import os
 import sys
 import tempfile
@@ -59,3 +60,19 @@ page = c.get("/data/SWPL/berths", headers=auth).get_data(as_text=True)
 assert '"B4A"' in page and '"length_m": 250.0' in page and "/data/SWPL/berths/image?v=" in page
 assert c.get("/data/SWPL/berths").status_code == 401
 print("berths ok")
+
+# Targets form: blank = not set, commas ok, junk refused, cross-site post refused, used by the panel.
+from summary_feed import fy_label  # noqa: E402
+from datetime import date  # noqa: E402
+fy = fy_label(date.today())
+form = {"fy": fy, "m4": "7,00,000", "m5": "", "year": ""}
+assert c.post("/data/SWPL/targets", data=form, headers={**auth, "Sec-Fetch-Site": "cross-site"}).status_code == 403
+r = c.post("/data/SWPL/targets", data=form, headers=auth)
+assert r.status_code == 302, r.status_code
+saved = json.load(open(os.path.join(os.environ["FEED_DIR"], "SWPL_targets.json")))
+assert saved[fy] == {"year": None, "months": {"4": 700000.0}}, saved
+assert b"Not a number" in c.post("/data/SWPL/targets", data={**form, "m6": "lots"}, headers=auth).data
+assert b'value="700000"' in c.get(f"/data/SWPL/targets?fy={fy}", headers=auth).data
+assert c.get("/data/SWPL/targets?fy=1999-00", headers=auth).status_code == 404
+assert c.get("/data/SWPL/targets").status_code == 401
+print("targets ok")

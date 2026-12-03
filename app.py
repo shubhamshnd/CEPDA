@@ -10,19 +10,24 @@ import tempfile
 from datetime import datetime
 from urllib.parse import urlencode
 
-from flask import Flask, abort, jsonify, render_template, request, send_file, url_for
+from flask import Flask, abort, jsonify, redirect, render_template, request, send_file, url_for
 
 import config
 from summary import fleet, port_pulse, port_summary
+from summary_feed import feed_pulse, feed_summary, fy_label
 from summary_jnpa import jnpa_pulse, jnpa_summary
-
-# Which view set a location's schema holds -> its summary and map-pulse readers.
-READERS = {"jnpa": (jnpa_summary, jnpa_pulse)}
-DEFAULT_READERS = (port_summary, port_pulse)
 
 
 def _readers(loc):
-    return READERS.get(loc.get("dashboard"), DEFAULT_READERS)
+    """A location's summary and map-pulse readers: by the view set its schema
+    holds, or its pushed JSON feed if it has no schema."""
+    if not loc.get("schema"):
+        return _feed_summary, _feed_pulse
+    return {"jnpa": (jnpa_summary, jnpa_pulse)}.get(loc.get("dashboard"), (port_summary, port_pulse))
+
+
+def _connected(loc):
+    return bool(loc.get("schema")) or os.path.exists(_feed_path(loc["code"]))
 
 logging.basicConfig(level=logging.INFO)
 app = Flask(__name__)
@@ -56,6 +61,12 @@ def _banner(loc):
 
 def _info(loc):
     berth_url, berth_path = _static(loc.get("berth_image"))
+    berth_size = _png_size(berth_path) if berth_path else None
+    if not loc.get("schema") and _berth_image(loc["code"]):     # photo and boxes from the /data berth editor
+        layout = _layout(loc["code"])
+        if layout:
+            berth_url = url_for("feed_berth_image", code=loc["code"], v=int(os.path.getmtime(_berth_image(loc["code"]))))
+            berth_size = [layout["image_width"], layout["image_height"]]
     return {
         "code": loc["code"],
         "name": loc["name"],
@@ -63,11 +74,11 @@ def _info(loc):
         "status": loc.get("status", "Operational"),
         "kind": loc.get("kind", "terminal"),
         "overseas": bool(loc.get("overseas")),
-        "connected": bool(loc.get("schema")),
+        "connected": _connected(loc),
         "facts": config.FACTS.get(loc["code"]),
         "image": _banner(loc),
         "berth_image": berth_url,
-        "berth_image_size": _png_size(berth_path) if berth_path else None,
+        "berth_image_size": berth_size,
     }
 
 
@@ -100,7 +111,7 @@ def network():
             **_info(loc),
             "lat": loc["lat"],
             "lng": loc["lng"],
-            "pulse": _readers(loc)[1](loc) if loc.get("schema") else None,
+            "pulse": _readers(loc)[1](loc) if _connected(loc) else None,
         })
     return jsonify({
         "head_office": config.HEAD_OFFICE, "company": config.COMPANY, "ports": ports,
@@ -114,7 +125,7 @@ def summary(code):
     loc = config.location(code)
     if not loc:
         abort(404)
-    data = _readers(loc)[0](loc) if loc.get("schema") else {}
+    data = _readers(loc)[0](loc) if _connected(loc) else {}
     return jsonify({**data, **_info(loc)})
 
 
@@ -292,6 +303,32 @@ def _layout_path(code):
     return os.path.join(config.FEED_DIR, f"{code}_layout.json")
 
 
+def _layout(code):
+    try:
+        with open(_layout_path(code), encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return None
+
+
+def _feed_summary(loc):
+    return feed_summary(loc, _latest_feed(loc["code"]), _layout(loc["code"]), _targets(loc["code"]))
+
+
+def _feed_pulse(loc):
+    got = _latest_feed(loc["code"])
+    age = (datetime.now().astimezone() - datetime.fromisoformat(got["received_at"])).total_seconds() / 60
+    # A feed that has gone quiet is not "live" on the map; the panel still shows its last numbers.
+    return feed_pulse(got["feed"]) if age <= FEED_STALE_MIN else {"ok": False, "error": "feed stale"}
+
+
+@app.route("/api/ports/<code>/berth-image")
+def feed_berth_image(code):
+    """The berth photo for the dashboard's vessel plot (public, like the other port photos)."""
+    img = _berth_image(_feed_loc(code)["code"])
+    return send_file(img, max_age=3600) if img else abort(404)
+
+
 def _write_atomic(path, data):
     os.makedirs(config.FEED_DIR, exist_ok=True)
     with tempfile.NamedTemporaryFile("wb", dir=config.FEED_DIR, suffix=".tmp", delete=False) as f:
@@ -328,11 +365,7 @@ def berth_editor(code):
     got = _latest_feed(loc["code"])
     feed_doc = got["feed"] if got and isinstance(got["feed"], dict) else {}
     berths = feed_doc.get("berths") if isinstance(feed_doc.get("berths"), list) else []
-    try:
-        with open(_layout_path(loc["code"]), encoding="utf-8") as f:
-            layout = json.load(f)
-    except FileNotFoundError:
-        layout = None
+    layout = _layout(loc["code"])
     img = _berth_image(loc["code"])
     return render_template(
         "berth_editor.html", loc=loc, layout=layout, feed_berths=berths,
@@ -373,6 +406,70 @@ def berth_layout(code):
         return jsonify(ok=False, error=str(e)), 400
     _write_atomic(_layout_path(loc["code"]), json.dumps(layout, indent=2).encode())
     return jsonify(ok=True, berths=len(layout["berths"]))
+
+
+
+# ---------------------------------------------------------------------------
+# Throughput targets for feed ports, entered on /data (feeds do not carry
+# trustworthy ones). Stored as {"2026-27": {"year": MT, "months": {"4": MT, ...}}}.
+# ---------------------------------------------------------------------------
+
+FY_MONTHS = [4, 5, 6, 7, 8, 9, 10, 11, 12, 1, 2, 3]
+
+
+def _targets_path(code):
+    return os.path.join(config.FEED_DIR, f"{code}_targets.json")
+
+
+def _targets(code):
+    try:
+        with open(_targets_path(code), encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return {}
+
+
+def parse_target(text):
+    """Form box -> MT or None (blank). Commas allowed (Indian grouping); raises ValueError."""
+    text = (text or "").replace(",", "").strip()
+    if not text:
+        return None
+    v = float(text)
+    if not 0 <= v < 1e12:
+        raise ValueError(text)
+    return v
+
+
+@app.route("/data/<code>/targets", methods=["GET", "POST"])
+@admin
+def feed_targets(code):
+    loc = _feed_loc(code)
+    this_fy = fy_label(datetime.now().date())
+    start = int(this_fy[:4])
+    choices = [f"{y}-{str(y + 1)[2:]}" for y in (start - 1, start, start + 1)]
+    fy = request.values.get("fy", this_fy)
+    if fy not in choices:
+        abort(404)
+    targets = _targets(loc["code"])
+    error = None
+    if request.method == "POST":
+        # Browsers resend Basic auth cross-site: refuse a form posted from another site.
+        if request.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none"):
+            abort(403)
+        try:
+            entry = {"year": parse_target(request.form.get("year")),
+                     "months": {str(m): v for m in FY_MONTHS if (v := parse_target(request.form.get(f"m{m}"))) is not None}}
+        except ValueError as e:
+            error = f"Not a number: {e}"
+        else:
+            targets[fy] = entry
+            _write_atomic(_targets_path(loc["code"]), json.dumps(targets, indent=2).encode())
+            return redirect(url_for("feed_targets", code=loc["code"], fy=fy, saved=1))
+    entry = targets.get(fy, {})
+    months = [(m, datetime(int(fy[:4]) + (m < 4), m, 1).strftime("%B %Y"), entry.get("months", {}).get(str(m)))
+              for m in FY_MONTHS]
+    return render_template("targets.html", loc=loc, fy=fy, choices=choices, months=months,
+                           year=entry.get("year"), error=error, saved=request.args.get("saved"))
 
 
 if __name__ == "__main__":
