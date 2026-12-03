@@ -62,8 +62,8 @@
   <h2>Feeds (pushed JSON)</h2>
   <p class="note">
     Each location <code>POST</code>s one JSON document to its endpoint at least every 5 minutes, with its key in the
-    <code>X-Feed-Key</code> header and <code>Content-Type: application/json</code>. Format:
-    <code>docs/port_feed/port_feed.schema.json</code>. Shown as stale after {{ stale_min }} minutes without a document.
+    <code>X-Feed-Key</code> header. Any valid JSON is accepted and stored as sent; the sample is the shape we
+    expect, and extra fields are welcome. Shown as stale after {{ stale_min }} minutes without a document.
   </p>
   {% if not feeds_enabled %}<p class="banner">Feeds are off: set <code>FEED_SECRET</code> in .env to generate keys and accept data.</p>{% endif %}
   <table>
@@ -77,7 +77,7 @@
         {% else %}<span class="st off">No data yet</span>{% endif %}
         {% if l.received_at %}
           <small>received {{ l.received_at }} ({{ '%.0f'|format(l.age_min) }} min ago)</small>
-          <small>generated {{ l.generated_at }}</small>
+          {% if l.generated_at %}<small>generated {{ l.generated_at }}</small>{% endif %}
           <small><a href="{{ url_for('data_json', code=l.code, which='latest') }}">latest document</a></small>
         {% endif %}
       </td>

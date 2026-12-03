@@ -11,7 +11,6 @@ from datetime import datetime
 from urllib.parse import urlencode
 
 from flask import Flask, abort, jsonify, render_template, request, url_for
-from jsonschema import Draft202012Validator
 
 import config
 from summary import fleet, port_pulse, port_summary
@@ -121,7 +120,8 @@ def summary(code):
 
 
 # ---------------------------------------------------------------------------
-# Port feeds: locations without a database schema POST docs/port_feed JSON.
+# Port feeds: locations without a database schema POST JSON. docs/port_feed is the
+# format we ask for, not a gate: any JSON is stored as sent, extra fields and all.
 # ---------------------------------------------------------------------------
 
 def _doc(name):
@@ -129,7 +129,6 @@ def _doc(name):
         return json.load(f)
 
 
-FEED_VALIDATOR = Draft202012Validator(_doc("port_feed.schema.json"))
 FEED_EXAMPLES = {"bulk": _doc("example_bulk_port.json"), "container": _doc("example_container_port.json")}
 FEED_STALE_MIN = 15   # the format asks for a fresh document every 5 minutes
 
@@ -164,15 +163,6 @@ def _sample_feed(loc):
     return doc
 
 
-def feed_errors(doc, code):
-    """Why a posted document is refused (empty list = accepted)."""
-    errors = [f'{"/".join(map(str, e.absolute_path)) or "(root)"}: {e.message}'
-              for e in FEED_VALIDATOR.iter_errors(doc)]
-    if not errors and doc["port"]["code"].upper() != code:
-        errors.append(f'port/code: "{doc["port"]["code"]}" does not match this endpoint ({code})')
-    return sorted(errors)[:20]
-
-
 @app.post("/api/feed/<code>")
 def feed(code):
     loc = config.location(code)
@@ -182,12 +172,10 @@ def feed(code):
         return jsonify(ok=False, error="feeds are not enabled on this server"), 503
     if not hmac.compare_digest(request.headers.get("X-Feed-Key", "").encode(), _feed_key(loc["code"]).encode()):
         return jsonify(ok=False, error="missing or wrong X-Feed-Key"), 401
-    doc = request.get_json(silent=True)
-    if doc is None:
-        return jsonify(ok=False, error="body must be JSON, sent with Content-Type: application/json"), 400
-    errors = feed_errors(doc, loc["code"])
-    if errors:
-        return jsonify(ok=False, errors=errors), 422
+    try:   # any Content-Type; the only rule is that the body parses as JSON
+        doc = json.loads(request.get_data())
+    except ValueError as e:
+        return jsonify(ok=False, error=f"body is not valid JSON: {e}"), 400
     received = datetime.now().astimezone().isoformat(timespec="seconds")
     os.makedirs(config.FEED_DIR, exist_ok=True)
     # Write then rename, so a reader never sees half a file.
@@ -242,7 +230,7 @@ def _feed_status(loc):
         "endpoint": url_for("feed", code=loc["code"], _external=True),
         "key": _feed_key(loc["code"]) if config.FEED_SECRET else None,
         "received_at": got and got["received_at"],
-        "generated_at": got and got["feed"].get("generated_at"),
+        "generated_at": got and isinstance(got["feed"], dict) and got["feed"].get("generated_at"),
         "age_min": age,
         "state": "none" if not got else "live" if age <= FEED_STALE_MIN else "stale",
         "sample": json.dumps(_sample_feed(loc), indent=2, ensure_ascii=False),
