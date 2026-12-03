@@ -126,14 +126,35 @@
 
   // Photo upload
   $('pick').onclick = () => $('file').click();
+  // Drone photos run to tens of MB; proxies refuse big bodies (nginx: 1 MB by default).
+  // Re-encode as JPEG, shrinking until it is under MAX_UPLOAD. Boxes are placed on the stored image, so nothing is lost.
+  const MAX_UPLOAD = 900 * 1024, MAX_SIDE = 3000;
+  async function shrink(file) {
+    const bmp = await createImageBitmap(file);
+    let scale = Math.min(1, MAX_SIDE / Math.max(bmp.width, bmp.height));
+    if (scale === 1 && file.size <= MAX_UPLOAD) return file;
+    for (let i = 0; i < 8; i++, scale *= 0.8) {
+      const c = document.createElement('canvas');
+      c.width = Math.round(bmp.width * scale); c.height = Math.round(bmp.height * scale);
+      c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+      const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.85));
+      if (blob.size <= MAX_UPLOAD) return blob;
+    }
+    throw new Error('could not get the photo under 900 KB');
+  }
   $('file').onchange = async () => {
     const f = $('file').files[0];
     if (!f) return;
     const body = new FormData();
-    body.append('image', f);
+    try {
+      status('Preparing photo…');
+      const img = await shrink(f);
+      body.append('image', img, img === f ? f.name : 'berths.jpg');
+    } catch (e) { return status(`Could not read that photo: ${e.message}`, true); }
     status('Uploading…');
     const r = await fetch(URLS.image, { method: 'POST', body, headers: { 'X-Requested-With': 'fetch' } });
-    if (r.ok) location.reload(); else status((await r.json().catch(() => ({}))).error || 'Upload failed', true);
+    if (r.ok) location.reload();
+    else status((await r.json().catch(() => ({}))).error || `Upload failed (HTTP ${r.status})`, true);
   };
 
   // Berths: every berth in the feed, plus any saved box whose berth the feed no longer lists.
