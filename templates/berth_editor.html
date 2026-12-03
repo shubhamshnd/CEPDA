@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Berth layout: {{ loc.name }} | JSW Infrastructure</title>
+<link rel="icon" type="image/png" href="{{ url_for('static', filename='img/favicon.png') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/fonts.css') }}">
+<style>
+  :root { --bg:#08122A; --surface:#0D1A33; --rule:#22365E; --text:#E6ECF5; --text-2:#A7B6CF; --text-3:#7186A6;
+          --box:#36C3FF; --jetty:#E3B04B; --good:#5CCB9C; --warn:#F3E3A0; --done:#9FB2C2; --bad:#EF8A63; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.4 'Barlow','Segoe UI',system-ui,sans-serif; }
+  header { display:flex; gap:16px; align-items:baseline; flex-wrap:wrap; padding:14px 20px; border-bottom:1px solid var(--rule); }
+  h1 { font:600 22px 'Barlow Condensed','Arial Narrow',sans-serif; margin:0; }
+  header .meta { color:var(--text-3); }
+  a { color:#36C3FF; }
+  .wrap { display:grid; grid-template-columns:300px 1fr; height:calc(100vh - 56px); }
+  aside { border-right:1px solid var(--rule); overflow:auto; padding:14px; display:flex; flex-direction:column; gap:14px; }
+  .stage-wrap { overflow:auto; padding:14px; }
+  #stage { display:block; width:100%; height:auto; background:#060E22; outline:none; touch-action:none; user-select:none; }
+  #stage:focus-visible { outline:2px solid var(--box); }
+  h2 { font:600 13px 'Barlow',sans-serif; text-transform:uppercase; letter-spacing:.05em; color:var(--text-3); margin:0 0 6px; }
+  ul.berths { list-style:none; margin:0; padding:0; border:1px solid var(--rule); }
+  ul.berths li { padding:7px 10px; border-top:1px solid var(--rule); cursor:pointer; }
+  ul.berths li:first-child { border-top:0; }
+  ul.berths li.sel { background:#15264A; }
+  ul.berths li small { display:block; color:var(--text-3); }
+  ul.berths li .tag { float:right; font-size:12px; }
+  .placed { color:var(--good); } .unplaced { color:var(--warn); } .extra { color:var(--text-3); }
+  form.fields { display:grid; grid-template-columns:auto 1fr; gap:6px 10px; align-items:center; }
+  form.fields label { color:var(--text-2); }
+  input[type=number], input[type=text] { width:100%; background:#060E22; color:var(--text); border:1px solid var(--rule); padding:5px 7px; font:inherit; }
+  button { background:#15264A; color:var(--text); border:1px solid var(--rule); padding:7px 12px; font:inherit; cursor:pointer; }
+  button.primary { background:#33559E; border-color:#33559E; }
+  button:disabled { opacity:.5; cursor:default; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  .note { color:var(--text-3); font-size:13px; margin:0; }
+  #status { font-size:13px; }
+  .empty { padding:60px 20px; text-align:center; color:var(--text-2); border:1px dashed var(--rule); }
+  kbd { font:12px ui-monospace,Consolas,monospace; background:#15264A; padding:0 4px; border-radius:3px; }
+  /* drawing */
+  .bx { fill:rgba(54,195,255,.18); stroke:var(--box); cursor:move; }
+  .bx.sel { fill:rgba(54,195,255,.32); }
+  .jt { stroke:var(--jetty); stroke-linecap:round; pointer-events:none; }
+  .hd { fill:#fff; stroke:var(--box); }
+  .hd.rot { cursor:grab; } .hd.size { cursor:nwse-resize; }
+  .rl { stroke:var(--box); pointer-events:none; }
+  .lbl { fill:#fff; stroke:#08122A; paint-order:stroke; font-weight:600; pointer-events:none; }
+  .boat { stroke:#08122A; pointer-events:none; }
+  .boat.WORKING { fill:var(--good); } .boat.COMPLETED { fill:var(--done); } .boat.other { fill:var(--warn); }
+  .vn { fill:#fff; stroke:#08122A; paint-order:stroke; pointer-events:none; }
+  .legend span::before { content:''; display:inline-block; width:10px; height:10px; border-radius:5px; margin:0 5px 0 10px; vertical-align:-1px; }
+  .legend .w::before { background:var(--good); } .legend .i::before { background:var(--warn); } .legend .c::before { background:var(--done); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Berth layout · {{ loc.name }}</h1>
+  <span class="meta">{{ loc.code }} · berths from feed received {{ received_at or 'never' }}</span>
+  <a href="{{ url_for('data') }}">Back to data sources</a>
+</header>
+<div class="wrap">
+  <aside>
+    <div>
+      <h2>Photo</h2>
+      <div class="row">
+        <input type="file" id="file" accept="image/png,image/jpeg,image/webp" hidden>
+        <button id="pick">{{ 'Replace photo' if image_url else 'Upload photo' }}</button>
+      </div>
+      <p class="note">Aerial or drone photo of the berths. Boxes are stored in photo pixels, so replacing it with a
+        differently framed photo means placing them again.</p>
+    </div>
+    <div>
+      <h2>Berths</h2>
+      <ul class="berths" id="list"></ul>
+      <p class="note" id="hint"></p>
+    </div>
+    <div id="edit" hidden>
+      <h2 id="edit-title"></h2>
+      <form class="fields" id="fields" onsubmit="return false">
+        <label for="f-name">Name</label><input type="text" id="f-name" data-k="berth_name">
+        <label for="f-cx">Centre x</label><input type="number" step="1" id="f-cx" data-k="cx">
+        <label for="f-cy">Centre y</label><input type="number" step="1" id="f-cy" data-k="cy">
+        <label for="f-w">Width (px)</label><input type="number" step="1" min="4" id="f-w" data-k="w">
+        <label for="f-h">Length (px)</label><input type="number" step="1" min="4" id="f-h" data-k="h">
+        <label for="f-angle">Angle (°)</label><input type="number" step="1" id="f-angle" data-k="angle">
+        <label for="f-len">Berth length (m)</label><input type="number" step="1" min="1" id="f-len" data-k="length_m" placeholder="for vessels to scale">
+      </form>
+      <div class="row" style="margin-top:8px">
+        <button id="flip" type="button">Flip jetty side (F)</button>
+        <button id="remove" type="button">Remove box (Del)</button>
+      </div>
+    </div>
+    <div>
+      <label class="row"><input type="checkbox" id="preview" checked> Show vessels from latest feed</label>
+      <p class="note legend"><span class="w">Working</span><span class="i">Idle / waiting</span><span class="c">Completed</span></p>
+    </div>
+    <div class="row">
+      <button class="primary" id="save" disabled>Save layout</button>
+      <span id="status"></span>
+    </div>
+    <p class="note">Drag on the photo to draw the selected berth. Drag a box to move it, the corner dot to resize,
+      the top dot to rotate (<kbd>Shift</kbd> snaps 15°). The thick yellow edge is the jetty face; vessels moor
+      inward from it. Keys on the photo: <kbd>[</kbd> <kbd>]</kbd> rotate 1°, arrows nudge (<kbd>Shift</kbd> ×10),
+      <kbd>F</kbd> flip, <kbd>Del</kbd> remove.</p>
+  </aside>
+  <div class="stage-wrap" id="stage-wrap">
+    {% if image_url %}<svg id="stage" tabindex="0" aria-label="Berth photo with berth boxes"></svg>
+    {% else %}<div class="empty">Upload a photo of the berths to start.</div>{% endif %}
+  </div>
+</div>
+
+<script>
+(() => {
+  const IMAGE = {{ image_url|tojson }};
+  const FEED = {{ feed_berths|tojson }};
+  const SAVED = {{ layout|tojson }};
+  // Absolute on location.origin: fetch refuses relative URLs on a page opened as http://user:pass@host/...
+  const URLS = { image: new URL({{ url_for('berth_image', code=loc.code)|tojson }}, location.origin),
+                 layout: new URL({{ url_for('berth_layout', code=loc.code)|tojson }}, location.origin) };
+  const NS = 'http://www.w3.org/2000/svg';
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+  // Photo upload
+  $('pick').onclick = () => $('file').click();
+  $('file').onchange = async () => {
+    const f = $('file').files[0];
+    if (!f) return;
+    const body = new FormData();
+    body.append('image', f);
+    status('Uploading…');
+    const r = await fetch(URLS.image, { method: 'POST', body, headers: { 'X-Requested-With': 'fetch' } });
+    if (r.ok) location.reload(); else status((await r.json().catch(() => ({}))).error || 'Upload failed', true);
+  };
+
+  // Berths: every berth in the feed, plus any saved box whose berth the feed no longer lists.
+  const boxes = new Map((SAVED?.berths || []).map(b => [b.berth_id, { ...b }]));
+  const rows = FEED.filter(b => b && b.berth_id).map(b => ({ id: String(b.berth_id), name: b.berth_name || b.berth_id, feed: b }));
+  boxes.forEach((b, id) => { if (!rows.some(r => r.id === id)) rows.push({ id, name: b.berth_name, feed: null }); });
+  let sel = rows[0]?.id ?? null, dirty = false, W = 0, H = 0;
+
+  function status(msg, bad) { $('status').textContent = msg; $('status').style.color = bad ? 'var(--bad)' : 'var(--text-2)'; }
+  function touch() { dirty = true; $('save').disabled = !W; status('Unsaved changes'); render(); }
+  window.addEventListener('beforeunload', e => { if (dirty) e.preventDefault(); });
+
+  function renderList() {
+    $('list').innerHTML = rows.map(r => {
+      const vs = r.feed?.vessels || [];
+      const tag = boxes.has(r.id) ? '<span class="tag placed">placed</span>' : '<span class="tag unplaced">not placed</span>';
+      const sub = r.feed ? `${esc(r.feed.status || '')}${vs.length ? ' · ' + vs.map(v => esc(v.name)).join(', ') : ''}`
+                         : '<span class="extra">not in latest feed</span>';
+      return `<li data-id="${esc(r.id)}" class="${r.id === sel ? 'sel' : ''}">${tag}${esc(r.name)} <small>${esc(r.id)} · ${sub}</small></li>`;
+    }).join('') || '<li>No berths in the latest feed yet.</li>';
+    $('list').querySelectorAll('li[data-id]').forEach(li => li.onclick = () => { sel = li.dataset.id; render(); });
+    const left = rows.filter(r => !boxes.has(r.id)).length;
+    $('hint').textContent = !IMAGE ? '' : left ? `${left} berth${left > 1 ? 's' : ''} to place.` : 'All berths placed.';
+  }
+
+  function renderFields() {
+    const b = boxes.get(sel), row = rows.find(r => r.id === sel);
+    $('edit').hidden = !row;
+    if (!row) return;
+    $('edit-title').textContent = `${row.name} (${row.id})`;
+    $('fields').querySelectorAll('input').forEach(i => {
+      i.disabled = !b;
+      if (document.activeElement !== i) i.value = b ? (b[i.dataset.k] ?? '') : '';
+    });
+    $('flip').disabled = $('remove').disabled = !b;
+  }
+  $('fields').addEventListener('input', e => {
+    const b = boxes.get(sel), k = e.target.dataset.k;
+    if (!b || !k) return;
+    if (k === 'berth_name') b[k] = e.target.value;
+    else if (e.target.value === '') { if (k === 'length_m') delete b[k]; else return; }
+    else b[k] = +e.target.value;
+    touch();
+  });
+  $('flip').onclick = () => flip();
+  $('remove').onclick = () => remove();
+  $('preview').onchange = () => render();
+
+  // Drawing
+  const svg = $('stage');
+  const el = (tag, attrs, parent) => { const n = document.createElementNS(NS, tag); for (const k in attrs) n.setAttribute(k, attrs[k]); parent?.appendChild(n); return n; };
+  const k = () => W / (svg.clientWidth || W);              // photo px per css px
+  const pt = e => { const p = svg.createSVGPoint(); p.x = e.clientX; p.y = e.clientY; return p.matrixTransform(svg.getScreenCTM().inverse()); };
+  const TIER = { 'A/S': 0, 'D/B': 1, 'T/B': 2 };
+
+  function render() {
+    renderList();
+    renderFields();
+    if (!svg || !W) return;
+    svg.querySelectorAll('.layer').forEach(n => n.remove());
+    const g = el('g', { class: 'layer' }, svg), top = el('g', { class: 'layer' }, svg), s = k();
+    boxes.forEach((b, id) => {
+      const on = id === sel;
+      const t = el('g', { transform: `translate(${b.cx},${b.cy}) rotate(${b.angle})` }, g);
+      el('rect', { class: 'bx' + (on ? ' sel' : ''), x: -b.w / 2, y: -b.h / 2, width: b.w, height: b.h, 'stroke-width': 1.5 * s, 'data-id': id, 'data-m': 'move' }, t);
+      el('line', { class: 'jt', x1: b.w / 2, y1: -b.h / 2, x2: b.w / 2, y2: b.h / 2, 'stroke-width': 4 * s }, t);
+      if ($('preview').checked) boats(b, rows.find(r => r.id === id)?.feed, t, top, s);
+      if (on) {
+        el('line', { class: 'rl', x1: 0, y1: -b.h / 2, x2: 0, y2: -b.h / 2 - 24 * s, 'stroke-width': s }, t);
+        el('circle', { class: 'hd rot', cx: 0, cy: -b.h / 2 - 24 * s, r: 6 * s, 'stroke-width': 1.5 * s, 'data-id': id, 'data-m': 'rot' }, t);
+        el('circle', { class: 'hd size', cx: b.w / 2, cy: b.h / 2, r: 6 * s, 'stroke-width': 1.5 * s, 'data-id': id, 'data-m': 'size' }, t);
+      }
+      // Berth label just past the jetty face, upright.
+      const th = b.angle * Math.PI / 180, d = b.w / 2 + 10 * s;
+      el('text', { class: 'lbl', x: b.cx + d * Math.cos(th), y: b.cy + d * Math.sin(th), ...away(th, 1),
+                   'font-size': 13 * s, 'stroke-width': 3 * s }, top).textContent = b.berth_name || id;
+    });
+  }
+
+  // Vessels on a berth: A/S against the jetty face, D/B and T/B further out.
+  // Drawn to scale when both the berth's length_m and the vessel's loa_m are known.
+  function boats(b, feed, t, top, s) {
+    const th = b.angle * Math.PI / 180;
+    let edge = b.w / 2;
+    (feed?.vessels || []).map((v, i) => [v, TIER[v.bank_position] ?? i]).sort((p, q) => p[1] - q[1]).forEach(([v]) => {
+      const len = b.length_m && v.loa_m ? v.loa_m * b.h / b.length_m : b.h * 0.85;
+      const beam = Math.max(len * 0.16, 5 * s);
+      const off = edge - beam / 2;
+      edge -= beam + 2 * s;
+      el('rect', { class: 'boat ' + (['WORKING', 'COMPLETED'].includes(v.status) ? v.status : 'other'),
+                   x: off - beam / 2, y: -len / 2, width: beam, height: len, rx: beam / 2, 'stroke-width': s }, t);
+      const lo = off - beam / 2 - 6 * s;                      // name on the water side of the boat
+      el('text', { class: 'vn', x: b.cx + lo * Math.cos(th), y: b.cy + lo * Math.sin(th), ...away(th, -1),
+                   'font-size': 12 * s, 'stroke-width': 3 * s }, top).textContent = v.name;
+    });
+  }
+
+  // Text anchored so it grows away from the box along the box's x axis (sign 1: jetty side, -1: water side).
+  function away(th, sign) {
+    const x = Math.cos(th) * sign, y = Math.sin(th) * sign;
+    return { 'text-anchor': x > .38 ? 'start' : x < -.38 ? 'end' : 'middle', dy: y > .92 ? '.9em' : y < -.92 ? '-.2em' : '.35em' };
+  }
+
+  function flip() { const b = boxes.get(sel); if (b) { b.angle = ((b.angle + 360) % 360) - 180; touch(); } }
+  function remove() { if (boxes.delete(sel)) touch(); }
+
+  if (svg) {
+    const img = new Image();
+    img.onload = () => {
+      W = img.naturalWidth; H = img.naturalHeight;
+      svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+      el('image', { href: IMAGE, width: W, height: H }, svg);
+      if (SAVED && (SAVED.image_width !== W || SAVED.image_height !== H))
+        status(`Saved boxes were placed on a ${SAVED.image_width}×${SAVED.image_height} photo; this one is ${W}×${H}. Check them.`, true);
+      render();
+    };
+    img.src = IMAGE;
+    window.addEventListener('resize', render);
+
+    let drag = null;
+    svg.addEventListener('pointerdown', e => {
+      if (e.button !== 0 || !W) return;
+      svg.focus();
+      const p = pt(e), id = e.target.dataset.id, m = e.target.dataset.m;
+      if (id) { sel = id; const b = boxes.get(id); drag = { m, b, dx: p.x - b.cx, dy: p.y - b.cy }; }
+      else if (sel && !boxes.has(sel)) {                        // draw the selected, unplaced berth
+        const b = { berth_id: sel, berth_name: rows.find(r => r.id === sel).name, cx: p.x, cy: p.y, w: 0, h: 0, angle: 0 };
+        boxes.set(sel, b);
+        drag = { m: 'new', b, x0: p.x, y0: p.y };
+      } else return;
+      svg.setPointerCapture(e.pointerId);
+      render();
+    });
+    svg.addEventListener('pointermove', e => {
+      if (!drag) return;
+      const p = pt(e), b = drag.b, r = v => Math.round(v);
+      if (drag.m === 'move') { b.cx = r(p.x - drag.dx); b.cy = r(p.y - drag.dy); }
+      else if (drag.m === 'new') {
+        b.cx = r((p.x + drag.x0) / 2); b.cy = r((p.y + drag.y0) / 2);
+        b.w = r(Math.abs(p.x - drag.x0)); b.h = r(Math.abs(p.y - drag.y0));
+      } else if (drag.m === 'size') {                           // symmetric about the centre, in the box's frame
+        const th = -b.angle * Math.PI / 180, x = p.x - b.cx, y = p.y - b.cy;
+        b.w = r(Math.max(8, 2 * Math.abs(x * Math.cos(th) - y * Math.sin(th))));
+        b.h = r(Math.max(8, 2 * Math.abs(x * Math.sin(th) + y * Math.cos(th))));
+      } else if (drag.m === 'rot') {
+        let a = Math.atan2(p.y - b.cy, p.x - b.cx) * 180 / Math.PI + 90;
+        if (e.shiftKey) a = Math.round(a / 15) * 15;
+        b.angle = Math.round((((a + 180) % 360) + 360) % 360 - 180);
+      }
+      dirty = true;
+      render();
+    });
+    const end = () => {
+      if (drag?.m === 'new' && (drag.b.w < 8 || drag.b.h < 8)) boxes.delete(drag.b.berth_id);   // a click, not a drag
+      if (drag) touch();
+      drag = null;
+    };
+    svg.addEventListener('pointerup', end);
+    svg.addEventListener('pointercancel', end);
+    svg.addEventListener('keydown', e => {
+      const b = boxes.get(sel), n = e.shiftKey ? 10 : 1;
+      if (!b) return;
+      const moves = { ArrowLeft: [-n, 0], ArrowRight: [n, 0], ArrowUp: [0, -n], ArrowDown: [0, n] };
+      if (moves[e.key]) { b.cx += moves[e.key][0]; b.cy += moves[e.key][1]; }
+      else if (e.key === '[' || e.key === ']') b.angle = Math.round(b.angle + (e.key === '[' ? -1 : 1));
+      else if (e.key === 'f' || e.key === 'F') return flip();
+      else if (e.key === 'Delete' || e.key === 'Backspace') return remove();
+      else return;
+      e.preventDefault();
+      touch();
+    });
+  }
+
+  $('save').onclick = async () => {
+    status('Saving…');
+    const order = rows.map(r => r.id);
+    const berths = [...boxes.values()].sort((a, b) => order.indexOf(a.berth_id) - order.indexOf(b.berth_id));
+    const r = await fetch(URLS.layout, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                         body: JSON.stringify({ image_width: W, image_height: H, berths }) });
+    const j = await r.json().catch(() => ({}));
+    if (r.ok) { dirty = false; $('save').disabled = true; status(`Saved ${j.berths} berth${j.berths === 1 ? '' : 's'}.`); }
+    else status(j.error || 'Save failed', true);
+  };
+
+  render();
+})();
+</script>
+</body>
+</html>

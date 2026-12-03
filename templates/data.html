@@ -80,6 +80,7 @@
           {% if l.generated_at %}<small>generated {{ l.generated_at }}</small>{% endif %}
           <small><a href="{{ url_for('data_json', code=l.code, which='latest') }}">latest document</a></small>
         {% endif %}
+        <small><a href="{{ url_for('berth_editor', code=l.code) }}">berth layout</a></small>
       </td>
       <td>
         <code>{{ l.endpoint }}</code>

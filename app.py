@@ -10,7 +10,7 @@ import tempfile
 from datetime import datetime
 from urllib.parse import urlencode
 
-from flask import Flask, abort, jsonify, render_template, request, url_for
+from flask import Flask, abort, jsonify, render_template, request, send_file, url_for
 
 import config
 from summary import fleet, port_pulse, port_summary
@@ -27,7 +27,7 @@ def _readers(loc):
 logging.basicConfig(level=logging.INFO)
 app = Flask(__name__)
 app.json.sort_keys = False   # keep cargo mix ordered largest first
-app.config["MAX_CONTENT_LENGTH"] = 2 * 1024 * 1024   # a port feed is a few KB; refuse anything silly
+app.config["MAX_CONTENT_LENGTH"] = 25 * 1024 * 1024   # berth photos; feeds are KB to a few MB
 
 
 def _png_size(path):
@@ -248,12 +248,19 @@ def data():
     )
 
 
+def _feed_loc(code):
+    loc = config.location(code)
+    if not loc or loc.get("schema"):
+        abort(404)
+    return loc
+
+
 @app.route("/data/<code>/<which>.json")
 @admin
 def data_json(code, which):
     """latest: what the port last sent. sample: the document it should send."""
-    loc = config.location(code)
-    if not loc or loc.get("schema") or which not in ("latest", "sample"):
+    loc = _feed_loc(code)
+    if which not in ("latest", "sample"):
         abort(404)
     doc = _sample_feed(loc) if which == "sample" else _latest_feed(loc["code"])
     if doc is None:
@@ -262,6 +269,110 @@ def data_json(code, which):
     if which == "sample":
         resp.headers["Content-Disposition"] = f'attachment; filename="{loc["code"]}_feed_sample.json"'
     return resp
+
+
+
+# ---------------------------------------------------------------------------
+# Berth layout for feed ports: a photo plus one box per berth, in the same
+# jsw-berth-layout/1 format as tools/berth_layout_editor.py, so the dashboard
+# can plot vessels from the feed on it later. Boxes: cx, cy centre, w across the
+# berth, h along it, angle clockwise, +x edge = jetty face; photo pixels.
+# Optional length_m (real berth length) lets vessels be drawn to scale by LOA.
+# ---------------------------------------------------------------------------
+
+BERTH_IMG_TYPES = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"}
+
+
+def _berth_image(code):
+    paths = (os.path.join(config.FEED_DIR, f"{code}_berth{ext}") for ext in BERTH_IMG_TYPES.values())
+    return next((p for p in paths if os.path.exists(p)), None)
+
+
+def _layout_path(code):
+    return os.path.join(config.FEED_DIR, f"{code}_layout.json")
+
+
+def _write_atomic(path, data):
+    os.makedirs(config.FEED_DIR, exist_ok=True)
+    with tempfile.NamedTemporaryFile("wb", dir=config.FEED_DIR, suffix=".tmp", delete=False) as f:
+        f.write(data)
+    os.replace(f.name, path)
+
+
+def clean_layout(doc):
+    """The layout as stored; raises ValueError on anything malformed."""
+    try:
+        berths = []
+        for i, b in enumerate(doc["berths"]):
+            row = {"berth_id": str(b["berth_id"]), "berth_name": str(b.get("berth_name") or b["berth_id"]),
+                   "sequence": i + 1, **{k: round(float(b[k]), 2) for k in ("cx", "cy", "w", "h", "angle")}}
+            if b.get("length_m") not in (None, ""):
+                row["length_m"] = float(b["length_m"])
+            berths.append(row)
+        return {
+            "format": "jsw-berth-layout/1",
+            "image_width": int(doc["image_width"]), "image_height": int(doc["image_height"]),
+            "convention": "cx,cy = box centre; w = across the berth; h = along it; angle = degrees clockwise; "
+                          "the box's +x edge is the jetty side (berth face). Photo pixels, origin top-left. "
+                          "length_m = real berth length, for drawing vessels to scale.",
+            "berths": berths,
+        }
+    except (KeyError, TypeError, ValueError) as e:
+        raise ValueError(f"bad layout: {e!r}") from e
+
+
+@app.route("/data/<code>/berths")
+@admin
+def berth_editor(code):
+    loc = _feed_loc(code)
+    got = _latest_feed(loc["code"])
+    feed_doc = got["feed"] if got and isinstance(got["feed"], dict) else {}
+    berths = feed_doc.get("berths") if isinstance(feed_doc.get("berths"), list) else []
+    try:
+        with open(_layout_path(loc["code"]), encoding="utf-8") as f:
+            layout = json.load(f)
+    except FileNotFoundError:
+        layout = None
+    img = _berth_image(loc["code"])
+    return render_template(
+        "berth_editor.html", loc=loc, layout=layout, feed_berths=berths,
+        received_at=got and got["received_at"],
+        image_url=img and url_for("berth_image", code=loc["code"], v=int(os.path.getmtime(img))),
+    )
+
+
+@app.route("/data/<code>/berths/image", methods=["GET", "POST"])
+@admin
+def berth_image(code):
+    loc = _feed_loc(code)
+    if request.method == "GET":
+        img = _berth_image(loc["code"])
+        return send_file(img) if img else abort(404)
+    # Browsers resend Basic auth cross-site; a custom header forces a CORS preflight,
+    # so another site cannot post a form here. (The layout save needs JSON, same effect.)
+    if request.headers.get("X-Requested-With") != "fetch":
+        abort(403)
+    up = request.files.get("image")
+    ext = up and BERTH_IMG_TYPES.get(up.mimetype)
+    if not ext:
+        return jsonify(ok=False, error="send a PNG, JPEG or WebP file in the 'image' field"), 400
+    old = _berth_image(loc["code"])
+    _write_atomic(os.path.join(config.FEED_DIR, f"{loc['code']}_berth{ext}"), up.read())
+    if old and not old.endswith(ext):
+        os.remove(old)
+    return jsonify(ok=True)
+
+
+@app.post("/data/<code>/berths/layout")
+@admin
+def berth_layout(code):
+    loc = _feed_loc(code)
+    try:
+        layout = clean_layout(request.get_json(silent=True) or {})
+    except ValueError as e:
+        return jsonify(ok=False, error=str(e)), 400
+    _write_atomic(_layout_path(loc["code"]), json.dumps(layout, indent=2).encode())
+    return jsonify(ok=True, berths=len(layout["berths"]))
 
 
 if __name__ == "__main__":

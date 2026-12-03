@@ -39,3 +39,23 @@ assert c.get("/data/SWPL/latest.json", headers=auth).json["feed"] == ok
 assert c.get("/data/MCT/latest.json", headers=auth).status_code == 404
 assert c.get("/data/MCTL/sample.json", headers=auth).json["port"]["type"] == "container"
 print("ok")
+
+# Berth layout editor: photo upload, layout save, page seeded from the feed's berths.
+import io  # noqa: E402
+png = b"\x89PNG\r\n\x1a\n" + b"\0" * 32
+up = lambda h: c.post("/data/SWPL/berths/image", headers={**auth, **h}, content_type="multipart/form-data",
+                      data={"image": (io.BytesIO(png), "b.png", "image/png")})
+assert up({}).status_code == 403                                    # cross-site form post refused
+assert up({"X-Requested-With": "fetch"}).status_code == 200
+assert c.get("/data/SWPL/berths/image", headers=auth).data == png
+assert c.post("/data/SWPL/berths/image", headers={**auth, "X-Requested-With": "fetch"}, content_type="multipart/form-data",
+              data={"image": (io.BytesIO(b"x"), "a.txt", "text/plain")}).status_code == 400
+lay = {"image_width": 800, "image_height": 600,
+       "berths": [{"berth_id": "B4A", "berth_name": "Berth 4A", "cx": 100, "cy": 50, "w": 40, "h": 200, "angle": -12.5, "length_m": 250}]}
+assert c.post("/data/SWPL/berths/layout", json=lay, headers=auth).json == {"ok": True, "berths": 1}
+assert c.post("/data/SWPL/berths/layout", json={"berths": [{"berth_id": "x"}]}, headers=auth).status_code == 400
+assert c.post("/data/DPPL/berths/layout", json=lay, headers=auth).status_code == 404     # DB ports use their own views
+page = c.get("/data/SWPL/berths", headers=auth).get_data(as_text=True)
+assert '"B4A"' in page and '"length_m": 250.0' in page and "/data/SWPL/berths/image?v=" in page
+assert c.get("/data/SWPL/berths").status_code == 401
+print("berths ok")
