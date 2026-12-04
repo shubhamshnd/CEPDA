@@ -33,8 +33,6 @@
   let sparks = [], focused = null;      // port the map is zoomed to, null = overview
   let highlight = null, hovered = null; // from the sidebar: a group of codes, and one hovered code
   const SITE_SPAN = 5;                  // degrees shown around a clicked port
-  const STACK_PX = 18, STACK_GAP = 20;  // ports closer than this on screen are stacked in a column
-  const STACK_PX_PHONE = 30;            // a phone has less room for names side by side: stack sooner
   const TILT = 55, PERSPECTIVE = 1800;  // camera when zoomed to a port: tilt (deg) and perspective depth (px)
   const ORBIT_DEG_PER_S = 3;            // how fast the tilted camera circles the port
 
@@ -203,7 +201,7 @@
   }
   let drag = null;
   svg.on('pointerdown.turn', e => {
-    if (!focused || moving || e.button !== 0 || e.target.closest('.port-mark, .ship')) return;
+    if (!focused || moving || e.button !== 0 || e.target.closest('.port-mark, .ho-mark, .ship')) return;
     drag = { id: e.pointerId, x: e.clientX, y: e.clientY, live: false };
   });
   svg.on('pointermove.turn', e => {
@@ -248,9 +246,9 @@
     go(homeView(), ms, { tilt: 0, rot: 0 });
   }
 
-  // While a transition runs, label placement and stacking stay frozen (cheap
-  // frames, no labels flickering mid-move); both are redone once it settles.
-  let moving = false, restack = true;
+  // While a transition runs, label placement stays frozen (cheap
+  // frames, no labels flickering mid-move); it is redone once it settles.
+  let moving = false;
   function go(t, ms, camTo = {}) {
     // Same zoom level (port to nearby port): slide straight across. d3's default
     // "fly" path would zoom out and back in, which reads as a bounce on short moves.
@@ -282,32 +280,13 @@
         updateCam();
       })
       .call(zoom.transform, t)
-      .on('end', () => { moving = false; restack = true; settleBase(); drawOverlay(); });   // an interrupting go() keeps it true
+      .on('end', () => { moving = false; settleBase(); drawOverlay(); });   // an interrupting go() keeps it true
   }
 
-  // Each port is its own marker. Ports that land within STACK_PX of each other on
-  // screen are stacked in a short column, so every one stays visible and clickable.
-  // Grouping is worked out when the view settles and kept while moving or orbiting,
-  // so markers don't jump between stacked and apart mid-animation.
-  let stacks = null;
+  // Every marker sits at its true position, even when ports crowd together
+  // (Mumbai harbour); the labels fan out to sea with leader lines instead.
   function layout() {
-    let groups;
-    if (stacks && (moving || !restack)) {
-      groups = stacks.map(ports => { const [x, y] = screen(ports[0].lng, ports[0].lat); return { x, y, ports }; });
-    } else {
-      groups = [];
-      network.ports.forEach(p => {
-        const [x, y] = screen(p.lng, p.lat);
-        const g = groups.find(g => Math.hypot(g.x - x, g.y - y) < (cramped() && !focused ? STACK_PX_PHONE : STACK_PX));
-        if (g) g.ports.push(p); else groups.push({ x, y, ports: [p] });
-      });
-      stacks = groups.map(g => g.ports);
-      restack = false;
-    }
-    return groups.flatMap(g => g.ports.map((p, i) => ({
-      p, stacked: g.ports.length > 1,
-      x: g.x, y: g.y + (i - (g.ports.length - 1) / 2) * STACK_GAP,
-    })));
+    return network.ports.map(p => { const [x, y] = screen(p.lng, p.lat); return { p, x, y }; });
   }
 
   // ── base map ──────────────────────────────────────────
@@ -399,11 +378,16 @@
 
     // Head office.
     const hoG = gMarks.selectAll('g.ho-mark').data([network.head_office]).join(enter => {
-      const g = enter.append('g').attr('class', 'ho-mark');
+      const g = enter.append('g').attr('class', 'ho-mark')
+        .attr('tabindex', 0).attr('role', 'button').attr('aria-label', d => `${d.name}, open summary`)
+        .on('click', () => openPort('HQ'))
+        .on('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openPort('HQ'); } });
+      g.append('circle').attr('class', 'hit').attr('r', 12);
       g.append('rect').attr('class', 'halo').attr('x', -9).attr('y', -9).attr('width', 18).attr('height', 18).attr('transform', 'rotate(45)');
       g.append('rect').attr('x', -4.5).attr('y', -4.5).attr('width', 9).attr('height', 9).attr('transform', 'rotate(45)');
-      g.append('text').attr('class', 'name').attr('x', -16).attr('y', -2).attr('text-anchor', 'end');
-      g.append('text').attr('class', 'sub').attr('x', -16).attr('y', 14).attr('text-anchor', 'end');
+      // Label inland (east), leaving the sea off Mumbai for the harbour ports' names.
+      g.append('text').attr('class', 'name').attr('x', 16).attr('y', -2);
+      g.append('text').attr('class', 'sub').attr('x', 16).attr('y', 14);
       return g;
     });
     hoG.attr('transform', `translate(${ho})`).classed('quiet', !!focused);   // zoomed in: arcs are off, so drop its label
@@ -440,7 +424,6 @@
     pm.select('.name').text(d => d.p.name);
     pm.select('title').text(d => d.p.name);
     pm.select('.sub').text(d => {
-      if (d.stacked) return '';        // no room between stacked rows
       if (d.p.pulse && d.p.pulse.ok) return `${fmt.format(d.p.pulse.today)} MT today`;
       return isDev(d.p) ? 'Under development' : '';
     });
@@ -579,16 +562,22 @@
     return widths.get(t);
   }
 
-  // Label spots around a marker, nearest first: [x, baseline y, anchor]. Past the
-  // first four, a thin leader line ties the label back to its marker.
-  const SPOTS = [
-    [14, 5, 'start'], [-14, 5, 'end'], [0, -13, 'middle'], [0, 24, 'middle'],
-    [12, -10, 'start'], [-12, -10, 'end'], [12, 20, 'start'], [-12, 20, 'end'],
-    [34, -24, 'start'], [-34, -24, 'end'], [34, 34, 'start'], [-34, 34, 'end'],
-    [0, -40, 'middle'], [0, 52, 'middle'],
-    [58, -44, 'start'], [-58, -44, 'end'], [58, 56, 'start'], [-58, 56, 'end'],
-  ];
-  const NEAR = 4;                       // spots that need no leader line
+  // Label spots around a marker, nearest first, as [x, baseline y] for a label east
+  // of its marker; mirrored for the west. The sea side comes first, so names hang
+  // off the coast and crowded ports (Mumbai harbour) fan out down it, in coastline
+  // order, rather than over land. Past the first NEAR, a thin leader line ties the label back.
+  // Leader spots step 10 px (a label is ~18 px tall) so a crowd packs into a tight
+  // column, and run downward before upward: labels are placed north to south, so
+  // the column keeps the coastline's order.
+  const SEA = [[14, 5], [12, 20], [12, -10],
+    ...[44, 80, 116].flatMap(x => [5, 15, 25, 35, 45, 55, 65, 75, -5, -15, -25, -35].map(y => [x, y]))];
+  const LAND = [[-14, 5], [0, -13], [0, 24], [-34, -24], [-34, 34]];
+  const NEAR = 3;                       // spots that need no leader line
+  const spotsFor = side => [...SEA, ...LAND].map(([x, y]) =>
+    [x * side, y, x === 0 ? 'middle' : x * side > 0 ? 'start' : 'end']);
+  const SPOTS = { 1: spotsFor(1), [-1]: spotsFor(-1) };
+  // Sea to the west on India's west coast; east on the east coast and in the UAE (Gulf of Oman).
+  const seaSide = p => (p.overseas || p.lng > 77 ? 1 : -1);
   const lastSpot = new Map();           // port code -> spot index, so labels don't hop while orbiting
 
   // Label placement, most important port first. Every name is always shown: it
@@ -605,7 +594,7 @@
       taken.push([fn.x - half, fn.y - 162, fn.x + half, fn.y - 8]);
     }
     const hoW = focused ? 0 : d3.max(gMarks.selectAll('g.ho-mark text').nodes(), textWidth) || 0;
-    taken.push([ho[0] - 18 - hoW, ho[1] - 14, ho[0] + 8, ho[1] + 18]);    // head office + its label
+    taken.push([ho[0] - 8, ho[1] - 14, ho[0] + 18 + hoW, ho[1] + 18]);    // head office + its label
     // Page furniture drawn over the map: logo block, clock, zoom hint.
     // On a phone the sidebar is the Locations page (off the map); the bars and port card are on it.
     const furniture = phone() ? '#appbar, #tabbar, body:not(.m-port) #panel.open' : '#side, #support';
@@ -615,20 +604,22 @@
     });
 
     const subsShown = !document.body.classList.contains('panel-open');   // CSS hides subs then
-    const rank = d => (d.p.code === window.PortPanel.current() ? 0 : highlight && highlight.has(d.p.code) ? 1
-      : d.p.pulse && d.p.pulse.ok ? 2 : d.p.status === 'Operational' ? 3 : 4);
+    // The open and highlighted ports first, then north to south, so labels in a
+    // cluster stack in the same order as their markers and leader lines don't cross.
+    const rank = d => (d.p.code === window.PortPanel.current() ? 0 : highlight && highlight.has(d.p.code) ? 1 : 2);
     // Sort a copy, not the DOM, so keyboard tab order stays as listed in config.
-    pm.nodes().sort((a, b) => rank(a.__data__) - rank(b.__data__)).forEach(el => {
+    pm.nodes().sort((a, b) => rank(a.__data__) - rank(b.__data__) || a.__data__.y - b.__data__.y).forEach(el => {
       const d = el.__data__, g = d3.select(el), name = g.select('.name'), sub = g.select('.sub');
       const leader = g.select('.leader');
       if ((fn && d === fn) || (highlight && !highlight.has(d.p.code) && d.p.code !== hovered)) {   // callout names it / dimmed
         name.attr('visibility', 'hidden'); sub.attr('visibility', 'hidden'); leader.attr('visibility', 'hidden');
         return;
       }
+      const spots = SPOTS[seaSide(d.p)];
       const hasSub = subsShown && !!sub.text();
       const nw = textWidth(name.node()), sw = hasSub ? textWidth(sub.node()) : 0;
       const box = (i, withSub) => {
-        const [dx, dy, anchor] = SPOTS[i], w = Math.max(nw, withSub ? sw : 0);
+        const [dx, dy, anchor] = spots[i], w = Math.max(nw, withSub ? sw : 0);
         const x0 = d.x + dx - (anchor === 'end' ? w : anchor === 'middle' ? w / 2 : 0);
         return [x0, d.y + dy - 13, x0 + w, d.y + dy + (withSub ? 20 : 5)];   // glyph box incl. outline
       };
@@ -638,7 +629,7 @@
       // Candidates: near spots with the sub-line, then every spot without it.
       const tries = [];
       if (hasSub) for (let i = 0; i < NEAR; i++) tries.push([i, true]);
-      SPOTS.forEach((_, i) => tries.push([i, false]));
+      spots.forEach((_, i) => tries.push([i, false]));
       const prev = lastSpot.get(d.p.code);
       if (prev && (hasSub || !prev[1])) tries.unshift(prev);   // sticky: keep last time's spot if still free
       let pick = tries.find(([i, s]) => free(box(i, s)));
@@ -649,14 +640,14 @@
       }
       if (!pick) {                      // crowded: least overlap, nearest first
         let best = Infinity;
-        SPOTS.forEach((_, i) => {
+        spots.forEach((_, i) => {
           const b = box(i, false);
           const cost = (onScreen(b) ? 0 : 100) + taken.filter(t => hit(b, t)).length;
           if (cost < best) { best = cost; pick = [i, false]; }
         });
       }
       lastSpot.set(d.p.code, pick);
-      const [i, withSub] = pick, b = box(i, withSub), [dx, dy, anchor] = SPOTS[i];
+      const [i, withSub] = pick, b = box(i, withSub), [dx, dy, anchor] = spots[i];
       taken.push(b);
       name.attr('x', dx).attr('y', dy).attr('text-anchor', anchor).attr('visibility', null);
       sub.attr('x', dx).attr('y', dy + 15).attr('text-anchor', anchor).attr('visibility', withSub ? null : 'hidden');
@@ -700,7 +691,7 @@
 
   // ── panel link ────────────────────────────────────────
   function openPort(code) {
-    const p = network.ports.find(x => x.code === code);
+    const p = code === 'HQ' ? network.head_office : network.ports.find(x => x.code === code);
     if (!p) return;
     window.PortPanel.open(p);
     if (fleetMode) { fleetMode = false; document.body.classList.remove('fleet-mode'); fleetKey.setAttribute('aria-pressed', 'false'); }
@@ -765,7 +756,6 @@
     drawBase();
     zoom.extent([[0, 0], [width, height]]);
     moving = false;                    // interrupt() below cancels any running move
-    restack = true;
     svg.interrupt();
     settleBase();
     if (focused) Object.assign(cam, camFocus());
@@ -786,7 +776,6 @@
       network = await loadNetwork();
       tagStates();
       window.SidePanel.render(network);
-      restack = true;
       drawOverlay();
     } catch (e) { console.warn('refresh failed', e); }
   }
@@ -819,7 +808,7 @@
     setAuto(autoRotate);                // button label matches the start state (off under Reduce Motion)
     fleetKey.onclick = () => setFleetMode(!fleetMode);
     // Double-click anywhere on the map (not a port) or Esc zooms back out.
-    svg.on('dblclick', e => { if (focused && !e.target.closest('.port-mark')) reset(1100); });
+    svg.on('dblclick', e => { if (focused && !e.target.closest('.port-mark, .ho-mark')) reset(1100); });
     document.addEventListener('keydown', e => {
       if (e.key === 'Escape' && !e.defaultPrevented && focused) reset(1100);   // panel's Esc closes it first
     });

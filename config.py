@@ -37,6 +37,21 @@ HEAD_OFFICE = {
     "city": "Mumbai",
     "lat": 19.0660,
     "lng": 72.8690,
+    # Clicking the HQ marker opens the panel with this card (from jswinfrastructure.in/about-us, Dec 2026).
+    "code": "HQ",
+    "region": "JSW Centre, Bandra Kurla Complex, Mumbai",
+    "image": "img/JSW_Group_Mumbai_HQ.png",
+    "status": "Head office",
+    "facts": {
+        "url": "https://www.jswinfrastructure.in/about-us",
+        "about": "India's second-largest private port operator, with ports, terminals and logistics assets "
+                 "on both coasts and in the UAE. Founded 1999; listed on NSE and BSE in 2023. "
+                 "Joint Managing Director & CEO: Rinkesh Roy.",
+        "stats": [("183 MTPA", "Operational capacity"), ("400 MTPA", "Target capacity, FY2030"),
+                  ("₹5,361 Cr", "Operational revenue, FY2026"), ("₹1,547 Cr", "Profit after tax, FY2026")],
+        "cargo": ["3 port concessions", "11 terminals", "Maharashtra", "Goa", "Karnataka", "Tamil Nadu",
+                  "Odisha", "West Bengal", "UAE", "Oman (upcoming)"],
+    },
 }
 
 # Source: jswinfrastructure.in sitemap + subsidiaries list (Oct 2026).

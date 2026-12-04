@@ -712,6 +712,12 @@ window.PortPanel = (function () {
 
   function render() {
     const d = data;
+    if (d.code === 'HQ') {                 // head office: company card, no operations feed
+      el.body.innerHTML = secFacts(d.facts, d);
+      el.body.classList.remove('loading');
+      el.meta.textContent = '';
+      return;
+    }
     if (!d.connected) {
       el.body.innerHTML = secFacts(d.facts, d) + `<section class="sec">
         ${d.facts ? '' : `<h3>${esc(d.status)}${d.overseas ? ' <small>Overseas</small>' : ''}</h3>`}
@@ -829,6 +835,7 @@ window.PortPanel = (function () {
     const url = new URL(location.href); url.searchParams.set('port', p.code);
     history.replaceState(null, '', url);
     clearInterval(timer);
+    if (p.code === 'HQ') { data = p; render(); return; }   // static card, nothing to fetch
     timer = setInterval(load, REFRESH_MS);
     load();
   }

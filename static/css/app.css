@@ -199,6 +199,9 @@ body.panel-open .rot-ctl { left: 24px; }
   paint-order: stroke; stroke: var(--sea); stroke-width: 3px;
 }
 
+.ho-mark { cursor: pointer; outline: none; }
+.ho-mark .hit { fill: transparent; }
+.ho-mark:focus-visible .hit { stroke: var(--arc); stroke-width: 2; }
 .ho-mark rect { fill: var(--brand-red); }
 .ho-mark .halo { fill: none; stroke: var(--brand-red); stroke-opacity: .5; }
 .ho-mark text, .port-mark text {

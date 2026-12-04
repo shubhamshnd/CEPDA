@@ -114,7 +114,8 @@ def network():
             "pulse": _readers(loc)[1](loc) if _connected(loc) else None,
         })
     return jsonify({
-        "head_office": config.HEAD_OFFICE, "company": config.COMPANY, "ports": ports,
+        "head_office": {**config.HEAD_OFFICE, "image": _static(config.HEAD_OFFICE["image"])[0]},
+        "company": config.COMPANY, "ports": ports,
         "fleet": [m for loc in config.LOCATIONS if loc.get("mbc_fleet") and loc.get("schema") for m in fleet(loc)],
         "fleet_route": config.MBC_ROUTE,
     })
